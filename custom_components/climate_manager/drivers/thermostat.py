@@ -49,6 +49,9 @@ RISE_MAX_HOURS = 6.0
 RISE_MIN_HOURS = 0.25
 MANUAL_HOLD_HOURS = 3.0
 WRITE_ECHO_SECONDS = 180  # the thermostat reports a written value a bit later
+# Programme state not read yet (HA restarted, ebusd not republished): switch
+# it off blind, again at most this often, until a state comes back.
+SCHEDULE_UNKNOWN_RETRY_S = 600
 SETPOINT_STEP = 0.5
 MAX_CORRECTION = 1.5  # °C the written setpoint may move away from the comfort target
 
@@ -127,6 +130,7 @@ class ThermostatMemory:
     rise_target: float | None = None
     last_wanted: float | None = None
     last_reason: str | None = None
+    schedule_off_ts: float | None = None  # last blind « programme off » sent
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> ThermostatMemory:
@@ -211,9 +215,19 @@ class ThermostatDriver(Driver):
 
         cmds = plan.commands
         mem.taken_over = True
-        if r.schedule_on and e.schedule:
+        if e.schedule and r.schedule_on:
             plan.take_over = True
             cmds.append(Command("switch", "turn_off", {"entity_id": e.schedule}))
+        elif e.schedule and r.schedule_on is None:
+            # Unknown after a restart: HA handed the programme back when it
+            # stopped, so the thermostat may follow it until its state is
+            # read again. Never wait for that: switch it off now.
+            if mem.schedule_off_ts is None or r.now_ts - mem.schedule_off_ts >= SCHEDULE_UNKNOWN_RETRY_S:
+                plan.take_over = True
+                mem.schedule_off_ts = r.now_ts
+                cmds.append(Command("switch", "turn_off", {"entity_id": e.schedule}))
+        else:
+            mem.schedule_off_ts = None
 
         if holiday:
             if e.holiday_setpoint and r.holiday_setpoint is not None and abs(r.holiday_setpoint - wanted) >= SETPOINT_STEP:

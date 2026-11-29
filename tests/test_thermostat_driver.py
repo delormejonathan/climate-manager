@@ -104,6 +104,25 @@ def test_take_over_switches_the_programme_off():
     assert p.take_over and [(c.domain, c.service) for c in p.commands] == [("switch", "turn_off")]
 
 
+def test_unknown_programme_is_switched_off_blind_then_retried():
+    # HA restarted: the programme was handed back on stop, its state is not read yet.
+    d, m = ThermostatDriver(), ThermostatMemory()
+    p = d.plan(E, live(), reading(hm(14), setpoint=21.0, schedule_on=None), m)
+    assert p.take_over and [(c.domain, c.service) for c in p.commands] == [("switch", "turn_off")]
+    p = d.plan(E, live(), reading(hm(14), ts=T0 + 60, setpoint=21.0, schedule_on=None), m)
+    assert p.commands == []
+    p = d.plan(E, live(), reading(hm(14), ts=T0 + 600, setpoint=21.0, schedule_on=None), m)
+    assert [(c.domain, c.service) for c in p.commands] == [("switch", "turn_off")]
+    d.plan(E, live(), reading(hm(14), ts=T0 + 700, setpoint=21.0, schedule_on=False), m)
+    assert m.schedule_off_ts is None
+
+
+def test_unknown_programme_in_observation_writes_nothing():
+    d, m = ThermostatDriver(), ThermostatMemory()
+    p = d.plan(E, ThermostatSettings(), reading(hm(14), setpoint=21.0, schedule_on=None), m)
+    assert p.commands == []
+
+
 def test_hand_setting_is_respected_then_resumed():
     d, s, m = ThermostatDriver(), live(), ThermostatMemory()
     d.plan(E, s, reading(hm(14), ts=T0, setpoint=21.0), m)
