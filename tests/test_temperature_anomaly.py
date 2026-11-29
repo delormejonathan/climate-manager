@@ -202,3 +202,22 @@ def test_cancel_automatic_session_blocks_same_profile_restart() -> None:
 
     assert any(command.service == "turn_off" for command in commands)
     assert zone.state.manually_stopped_profile_name == "Présent"
+
+
+@pytest.mark.asyncio
+async def test_boiler_session_is_not_checked_for_diffusion() -> None:
+    zone = _running_zone()
+    services = SimpleNamespace(has_service=Mock(return_value=True), async_call=AsyncMock())
+    coordinator = object.__new__(DelormejClimateCoordinator)
+    coordinator.hass = SimpleNamespace(bus=SimpleNamespace(async_fire=Mock()), services=services)
+    coordinator._sensor_label = lambda entity_id: entity_id
+    coordinator._engaged = {"etage": [SimpleNamespace(kind="thermostat")]}
+
+    await coordinator._maybe_detect_temperature_anomalies(
+        zone, _inputs(1_000.0 + 60 * 60),
+        {"sensor.elina": 20.4, "sensor.bureau": 19.5, "sensor.ami": 19.9},
+    )
+
+    assert zone.state.anomaly_detection_done is True
+    assert zone.state.flagged_sensors == []
+    services.async_call.assert_not_awaited()

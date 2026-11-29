@@ -1358,6 +1358,12 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
         # A single evaluation measures the attack phase. Re-evaluating during
         # maintenance would make a healthy long session look progressively worse.
         zone.state.anomaly_detection_done = True
+        # Diffusion is about the air a heat pump blows into the rooms. Radiators
+        # fed by the boiler start late and warm up slowly: their first hour says
+        # nothing about doors or air circulation.
+        engaged = getattr(self, "_engaged", {}).get(zone.config.zone_id) or []
+        if engaged and not any(e.kind == EquipmentKind.HEAT_PUMP for e in engaged):
+            return
         direction = zone.state.session_mode
         if direction == ProfileMode.HEAT:
             threshold = zone.config.anomaly_heat_gain_per_hour
