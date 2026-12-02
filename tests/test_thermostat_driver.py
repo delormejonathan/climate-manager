@@ -231,3 +231,25 @@ def test_manual_setpoint_is_not_corrected():
     d.plan(E, s, house_reading(hm(9), room=21.0, house=21.0, setpoint=21.0, ts=T0), m)
     p = d.plan(E, s, house_reading(hm(9, 30), room=21.0, house=23.0, setpoint=23.0, ts=T0 + 1800), m)
     assert (p.reason, p.target, p.commands) == (MANUAL, 23.0, [])
+
+
+def test_write_lost_on_the_bus_is_rewritten_not_taken_for_a_hand():
+    # 23:00 Night: 19 written over 21, HA echoes 19, the bus dropped it and
+    # the 23:06 read brings 21 back: rewrite 19, no 3 h « manual » hold.
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    p = d.plan(E, s, house_reading(hm(23), room=21.0, house=21.0, setpoint=21.0, ts=T0), m)
+    assert p.commands[-1].data["value"] == 19.0
+    d.plan(E, s, house_reading(hm(23, 1), room=21.0, house=21.0, setpoint=19.0, ts=T0 + 60), m)
+    p = d.plan(E, s, house_reading(hm(23, 7), room=21.0, house=21.0, setpoint=21.0, ts=T0 + 420), m)
+    assert p.reason == NIGHT
+    assert p.commands[-1].data == {"entity_id": "number.sp", "value": 19.0}
+
+
+def test_second_return_to_the_old_value_is_a_hand():
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    d.plan(E, s, house_reading(hm(23), room=21.0, house=21.0, setpoint=21.0, ts=T0), m)
+    d.plan(E, s, house_reading(hm(23, 1), room=21.0, house=21.0, setpoint=19.0, ts=T0 + 60), m)
+    d.plan(E, s, house_reading(hm(23, 7), room=21.0, house=21.0, setpoint=21.0, ts=T0 + 420), m)
+    d.plan(E, s, house_reading(hm(23, 8), room=21.0, house=21.0, setpoint=19.0, ts=T0 + 480), m)
+    p = d.plan(E, s, house_reading(hm(23, 20), room=21.0, house=21.0, setpoint=21.0, ts=T0 + 1200), m)
+    assert (p.reason, p.wanted, p.commands) == (MANUAL, 21.0, [])

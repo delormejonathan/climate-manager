@@ -49,6 +49,11 @@ RISE_MAX_HOURS = 6.0
 RISE_MIN_HOURS = 0.25
 MANUAL_HOLD_HOURS = 3.0
 WRITE_ECHO_SECONDS = 180  # the thermostat reports a written value a bit later
+# A write can be lost on the bus (eBUS collision) while HA already shows the
+# new value (optimistic echo): the next read brings the old value back. Within
+# this delay, coming back to the value we replaced is a lost write, rewritten
+# once, never a hand setting.
+LOST_WRITE_SECONDS = 2 * 3600
 # Programme state not read yet (HA restarted, ebusd not republished): switch
 # it off blind, again at most this often, until a state comes back.
 SCHEDULE_UNKNOWN_RETRY_S = 600
@@ -117,6 +122,8 @@ class ThermostatReading:
 class ThermostatMemory:
     last_write_ts: float | None = None
     last_written: float | None = None
+    replaced: float | None = None  # setpoint held before our last write
+    lost_write_ts: float | None = None  # last write found lost and retried
     last_seen: float | None = None
     absent_since_ts: float | None = None
     manual_value: float | None = None
@@ -258,6 +265,7 @@ class ThermostatDriver(Driver):
                 plan.blocked_until_ts = ready
                 return plan
         cmds.append(self._set_value(e.setpoint, target))
+        mem.replaced = r.setpoint
         mem.last_write_ts, mem.last_written = r.now_ts, target
         return plan
 
@@ -307,12 +315,28 @@ class ThermostatDriver(Driver):
             and (mem.last_write_ts is None or r.now_ts - mem.last_write_ts >= WRITE_ECHO_SECONDS)
             and not r.schedule_on
         ):
-            mem.manual_value = seen
-            mem.manual_until_ts = r.now_ts + MANUAL_HOLD_HOURS * 3600
+            if ThermostatDriver._write_lost(r, mem, seen):
+                # Rewrite now, once: a second return to the old value is a hand.
+                mem.lost_write_ts = r.now_ts
+                mem.last_write_ts = None
+            else:
+                mem.manual_value = seen
+                mem.manual_until_ts = r.now_ts + MANUAL_HOLD_HOURS * 3600
         if mem.manual_value is not None and abs(mem.manual_value - wanted) < SETPOINT_STEP:
             mem.manual_value = mem.manual_until_ts = None  # the plan caught up
         if seen is not None:
             mem.last_seen = seen
+
+    @staticmethod
+    def _write_lost(r: ThermostatReading, mem: ThermostatMemory, seen: float) -> bool:
+        """The thermostat holds again the value our last write replaced."""
+        return (
+            mem.replaced is not None
+            and abs(seen - mem.replaced) < SETPOINT_STEP
+            and mem.last_write_ts is not None
+            and r.now_ts - mem.last_write_ts < LOST_WRITE_SECONDS
+            and (mem.lost_write_ts is None or mem.lost_write_ts < mem.last_write_ts)
+        )
 
     @staticmethod
     def _learn_heat_rate(r: ThermostatReading, mem: ThermostatMemory) -> None:
