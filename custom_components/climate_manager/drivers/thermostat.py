@@ -19,7 +19,8 @@ The thermostat only sees its own sensor (in the entrance), not the house.
 The setpoint written is therefore corrected by the gap between that sensor
 and the house temperature (mean of the zones it heats): when the rooms are
 warmer than the entrance, the thermostat is asked less, so the house
-average, not the entrance, decides when the burner stops. The correction is
+average, not the entrance, decides when the burner stops. A warmer entrance
+only raises the setpoint while the house is still below its target. The correction is
 bounded (``MAX_CORRECTION``) and has a dead band of one step, so the
 thermostat is not rewritten for every tenth of a degree.
 
@@ -214,7 +215,13 @@ class ThermostatDriver(Driver):
         mem.last_wanted, mem.last_reason = wanted, reason
         raw = wanted
         if reason not in (MANUAL, HOLIDAY):
-            raw = wanted + self.correction(r)
+            correction = self.correction(r)
+            if correction > 0 and r.house is not None and r.house >= wanted:
+                # The rooms already have their target: raising the setpoint
+                # for a warm entrance would only restart the burner for
+                # nothing (radiator inertia then overshoots the rooms).
+                correction = 0.0
+            raw = wanted + correction
         plan.target = round_half(raw)
         plan.correction = round(plan.target - wanted, 1)
         if s.observe:

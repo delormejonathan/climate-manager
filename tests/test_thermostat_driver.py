@@ -213,6 +213,24 @@ def test_cold_rooms_raise_the_setpoint_within_bounds():
     assert p.target == 22.5  # +1.5 at most
 
 
+def test_warm_entrance_does_not_raise_once_the_house_has_its_target():
+    # 5/12 21:34: entrance 21.6, house 21.1 for 21 wanted. Raising to 21.5
+    # relaunched the boiler for an hour and the bedrooms reached 22.2.
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    p = d.plan(E, s, house_reading(hm(21, 34), room=21.62, house=21.12, setpoint=21.0), m)
+    assert (p.target, p.correction, p.commands) == (21.0, 0.0, [])
+
+
+def test_warm_entrance_raises_while_the_house_is_below_target():
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    p = d.plan(E, s, house_reading(hm(21), room=21.0, house=20.4, setpoint=21.0), m)
+    assert (p.target, p.correction) == (21.5, 0.5)
+    # Once the house reaches its target the raise goes away.
+    p = d.plan(E, s, house_reading(hm(21, 30), room=21.6, house=21.0, setpoint=21.5, ts=T0 + 1800), m)
+    assert p.target == 21.0
+    assert p.commands[-1].data["value"] == 21.0
+
+
 def test_small_gap_inside_the_dead_band_writes_nothing():
     d, s, m = ThermostatDriver(), live(), ThermostatMemory()
     p = d.plan(E, s, house_reading(hm(9), room=20.2, house=20.5, setpoint=21.0), m)
