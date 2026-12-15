@@ -95,6 +95,7 @@ class Equipment:
     holiday_setpoint_entity: str | None = None  # number.* holiday setpoint
     room_sensor: str | None = None  # the thermostat's own room temperature
     target_entity: str | None = None  # sensor.* target the thermostat aims now
+    link_entity: str | None = None  # binary_sensor.* on while the bus reaches the thermostat
     thermostat: dict[str, Any] = field(default_factory=dict)  # ThermostatSettings
     # « En service »: off means Climate Manager never starts it (the mode falls
     # back on the next equipment) and leaves it alone otherwise.
@@ -132,6 +133,7 @@ class Equipment:
             holiday_setpoint_entity=d.get("holiday_setpoint_entity") or None,
             room_sensor=d.get("room_sensor") or None,
             target_entity=d.get("target_entity") or None,
+            link_entity=d.get("link_entity") or None,
             thermostat=dict(d.get("thermostat") or {}),
             enabled=bool(d.get("enabled", True)),
             energy_sensors=[s for s in d.get("energy_sensors") or [] if s],
@@ -160,6 +162,7 @@ class Equipment:
             "holiday_setpoint_entity": self.holiday_setpoint_entity,
             "room_sensor": self.room_sensor,
             "target_entity": self.target_entity,
+            "link_entity": self.link_entity,
             "thermostat": dict(self.thermostat),
             "enabled": self.enabled,
             "energy_sensors": list(self.energy_sensors),

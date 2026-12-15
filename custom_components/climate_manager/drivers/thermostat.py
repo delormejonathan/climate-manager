@@ -26,6 +26,12 @@ thermostat is not rewritten for every tenth of a degree.
 
 The thermostat keeps its setpoint in non-volatile memory: writes are rare
 (only on change, at least ``min_write_interval_min`` apart).
+
+Link: the bus adapter between HA and the boiler can drop (Wi-Fi). Writes then
+go nowhere while HA still shows them (optimistic echo), and the thermostat
+keeps the last setpoint it really received. While the link entity says the
+link is down nothing is written and no hand setting is detected; once it is
+back, the setpoint and the programme are rewritten whatever HA shows.
 """
 
 from __future__ import annotations
@@ -117,6 +123,7 @@ class ThermostatReading:
     demand: float | None = None  # target of the zone heating profile in force, None: none
     demand_name: str | None = None  # that profile's name
     house: float | None = None  # mean temperature of the zones the boiler heats
+    link_ok: bool | None = True  # bus link to the thermostat; None: unknown (just restarted)
 
 
 @dataclass
@@ -139,6 +146,10 @@ class ThermostatMemory:
     last_wanted: float | None = None
     last_reason: str | None = None
     schedule_off_ts: float | None = None  # last blind « programme off » sent
+    link_lost_since_ts: float | None = None  # bus link down since
+    link_alerted: bool = False  # the loss was notified (the return will be too)
+    resync: bool = False  # link back: rewrite setpoint and programme whatever HA shows
+    resync_write_ts: float | None = None  # when that rewrite went out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> ThermostatMemory:
@@ -163,6 +174,7 @@ class ThermostatPlan:
     blocked_until_ts: float | None = None  # write wanted but too soon after the previous one
     target: float | None = None  # setpoint for the thermostat: ``wanted`` corrected by the house
     correction: float = 0.0  # target - wanted
+    link_lost: bool = False  # nothing reaches the thermostat: no write
 
 
 class ThermostatDriver(Driver):
@@ -192,6 +204,7 @@ class ThermostatDriver(Driver):
         """
         self._track_absence(r, mem)
         self._learn_heat_rate(r, mem)
+        link_lost = self._track_link(r, mem)
 
         wanted, reason = self.wanted(s, r, mem)
         if role == STANDBY:
@@ -207,11 +220,13 @@ class ThermostatDriver(Driver):
             reason = HOLIDAY
             wanted = round_half(max(5.0, s.holiday_setpoint))
 
-        self._track_manual(s, r, mem, wanted)
+        if not link_lost:
+            # What HA shows while the link is down is not what the thermostat holds.
+            self._track_manual(s, r, mem, wanted)
         if mem.manual_value is not None and not holiday:
             reason, wanted = MANUAL, mem.manual_value
 
-        plan = ThermostatPlan(wanted=wanted, reason=reason, holiday=holiday)
+        plan = ThermostatPlan(wanted=wanted, reason=reason, holiday=holiday, link_lost=link_lost)
         mem.last_wanted, mem.last_reason = wanted, reason
         raw = wanted
         if reason not in (MANUAL, HOLIDAY):
@@ -224,12 +239,18 @@ class ThermostatDriver(Driver):
             raw = wanted + correction
         plan.target = round_half(raw)
         plan.correction = round(plan.target - wanted, 1)
-        if s.observe:
+        if s.observe or link_lost:
             return plan
 
         cmds = plan.commands
         mem.taken_over = True
-        if e.schedule and r.schedule_on:
+        if e.schedule and mem.resync and r.schedule_on is False and mem.schedule_off_ts is None:
+            # HA may show « off » from our own write that never arrived: once.
+            mem.schedule_off_ts = r.now_ts
+            cmds.append(Command("switch", "turn_off", {"entity_id": e.schedule}))
+        elif e.schedule and mem.resync and r.schedule_on is False:
+            pass
+        elif e.schedule and r.schedule_on:
             plan.take_over = True
             cmds.append(Command("switch", "turn_off", {"entity_id": e.schedule}))
         elif e.schedule and r.schedule_on is None:
@@ -256,6 +277,7 @@ class ThermostatDriver(Driver):
             mem.holiday_by_us = False
 
         if reason == MANUAL or not e.setpoint:
+            mem.resync = False
             return plan
         if r.setpoint is None:
             # Not read yet (HA or ebusd just restarted): never write blind,
@@ -263,7 +285,8 @@ class ThermostatDriver(Driver):
             return plan
         # Dead band: the setpoint held stays while it is within one step of
         # the exact corrected value (no rewrite for a tenth of a degree).
-        if abs(r.setpoint - raw) < SETPOINT_STEP:
+        # After a link loss what HA shows proves nothing: rewrite anyway.
+        if abs(r.setpoint - raw) < SETPOINT_STEP and not mem.resync:
             return plan
         target = plan.target
         if mem.last_write_ts is not None:
@@ -274,6 +297,8 @@ class ThermostatDriver(Driver):
         cmds.append(self._set_value(e.setpoint, target))
         mem.replaced = r.setpoint
         mem.last_write_ts, mem.last_written = r.now_ts, target
+        if mem.resync:
+            mem.resync, mem.resync_write_ts = False, r.now_ts
         return plan
 
     @staticmethod
@@ -291,6 +316,25 @@ class ThermostatDriver(Driver):
         return [Command("switch", "turn_on", {"entity_id": entity})]
 
     # --- internals --------------------------------------------------------
+    @staticmethod
+    def _track_link(r: ThermostatReading, mem: ThermostatMemory) -> bool:
+        """True while the bus link is down. Unknown keeps the last known state."""
+        if r.link_ok is False:
+            if mem.link_lost_since_ts is None:
+                mem.link_lost_since_ts = r.now_ts
+            return True
+        if mem.link_lost_since_ts is None:
+            return False
+        if r.link_ok is None:
+            return True
+        # Back: HA may show values that never reached the thermostat.
+        mem.link_lost_since_ts = None
+        mem.resync = True
+        mem.last_seen = None
+        mem.last_write_ts = None
+        mem.schedule_off_ts = None
+        return False
+
     @staticmethod
     def _set_value(entity: str, value: float) -> Command:
         domain = entity.split(".", 1)[0]
@@ -337,9 +381,11 @@ class ThermostatDriver(Driver):
     @staticmethod
     def _write_lost(r: ThermostatReading, mem: ThermostatMemory, seen: float) -> bool:
         """The thermostat holds again the value our last write replaced."""
+        # After a link loss the value replaced is unknown (HA showed our own
+        # unsent writes): any other value is the rewrite lost again.
+        resynced = mem.resync_write_ts is not None and mem.resync_write_ts == mem.last_write_ts
         return (
-            mem.replaced is not None
-            and abs(seen - mem.replaced) < SETPOINT_STEP
+            (resynced or (mem.replaced is not None and abs(seen - mem.replaced) < SETPOINT_STEP))
             and mem.last_write_ts is not None
             and r.now_ts - mem.last_write_ts < LOST_WRITE_SECONDS
             and (mem.lost_write_ts is None or mem.lost_write_ts < mem.last_write_ts)

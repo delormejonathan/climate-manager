@@ -194,9 +194,9 @@ def test_nothing_written_while_the_setpoint_is_unknown():
     assert any(c.service == "set_value" and c.data["value"] == 18.0 for c in p.commands)
 
 
-def house_reading(now_min, *, room, house, setpoint, ts=T0):
-    r = reading(now_min, room=room, setpoint=setpoint, ts=ts)
-    return ThermostatReading(**{**r.__dict__, "house": house})
+def house_reading(now_min, *, room, house, setpoint, ts=T0, link_ok=True, schedule_on=False):
+    r = reading(now_min, room=room, setpoint=setpoint, ts=ts, schedule_on=schedule_on)
+    return ThermostatReading(**{**r.__dict__, "house": house, "link_ok": link_ok})
 
 
 def test_rooms_warmer_than_the_entrance_lower_the_setpoint():
@@ -271,3 +271,43 @@ def test_second_return_to_the_old_value_is_a_hand():
     d.plan(E, s, house_reading(hm(23, 8), room=21.0, house=21.0, setpoint=19.0, ts=T0 + 480), m)
     p = d.plan(E, s, house_reading(hm(23, 20), room=21.0, house=21.0, setpoint=21.0, ts=T0 + 1200), m)
     assert (p.reason, p.wanted, p.commands) == (MANUAL, 21.0, [])
+
+
+def test_link_down_writes_nothing_and_takes_no_hand():
+    # 03:01 the bus adapter drops; 07:00 Day asks 21 but nothing can reach the
+    # thermostat; HA showing our own echo or a stale value is never a hand.
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    d.plan(E, s, house_reading(hm(23), room=21.0, house=21.0, setpoint=19.0, ts=T0), m)
+    p = d.plan(E, s, house_reading(hm(3, 1), room=20.0, house=20.0, setpoint=19.0, ts=T0 + 4 * 3600, link_ok=False), m)
+    assert p.link_lost and p.commands == []
+    p = d.plan(E, s, house_reading(hm(7), room=19.0, house=19.0, setpoint=19.0, ts=T0 + 8 * 3600, link_ok=False), m)
+    assert (p.reason, p.wanted, p.link_lost, p.commands) == (DAY, 21.0, True, [])
+    assert m.link_lost_since_ts == T0 + 4 * 3600
+    # unknown (ebusd restarting) keeps it down
+    p = d.plan(E, s, house_reading(hm(7, 1), room=19.0, house=19.0, setpoint=21.0, ts=T0 + 8 * 3600 + 60, link_ok=None), m)
+    assert p.link_lost and m.manual_value is None
+
+
+def test_link_back_rewrites_even_when_ha_shows_the_right_value():
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    d.plan(E, s, house_reading(hm(23), room=21.0, house=21.0, setpoint=19.0, ts=T0), m)
+    d.plan(E, s, house_reading(hm(3), room=20.0, house=20.0, setpoint=19.0, ts=T0 + 4 * 3600, link_ok=False), m)
+    # HA shows 21 (optimistic echo of a write that never went out)
+    p = d.plan(E, s, house_reading(hm(8), room=19.0, house=19.0, setpoint=21.0, schedule_on=False, ts=T0 + 9 * 3600), m)
+    assert not p.link_lost and p.reason == DAY
+    assert {"entity_id": "switch.prog"} in [c.data for c in p.commands if c.service == "turn_off"]
+    assert p.commands[-1].data == {"entity_id": "number.sp", "value": 21.0}
+    # next tick: nothing more
+    p = d.plan(E, s, house_reading(hm(8, 1), room=19.0, house=19.0, setpoint=21.0, schedule_on=False, ts=T0 + 9 * 3600 + 60), m)
+    assert p.commands == []
+
+
+def test_link_back_real_read_of_the_old_value_is_rewritten_not_a_hand():
+    d, s, m = ThermostatDriver(), live(), ThermostatMemory()
+    d.plan(E, s, house_reading(hm(23), room=21.0, house=21.0, setpoint=19.0, ts=T0), m)
+    d.plan(E, s, house_reading(hm(3), room=20.0, house=20.0, setpoint=19.0, ts=T0 + 4 * 3600, link_ok=False), m)
+    d.plan(E, s, house_reading(hm(8), room=19.0, house=19.0, setpoint=21.0, ts=T0 + 9 * 3600), m)
+    # the thermostat is read again: it really held 19 and the rewrite was lost
+    p = d.plan(E, s, house_reading(hm(8, 5), room=19.0, house=19.0, setpoint=19.0, ts=T0 + 9 * 3600 + 300), m)
+    assert p.reason == DAY
+    assert p.commands[-1].data == {"entity_id": "number.sp", "value": 21.0}

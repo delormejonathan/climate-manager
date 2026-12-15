@@ -170,3 +170,36 @@ def test_zone_card_controls_steer_the_boiler():
     rdc.manually_stopped_profile_name = None
     rdc.state, rdc.session_manual, rdc.session_target = ZoneState.RUNNING, True, 22.5  # « Forcer » 22.5
     assert c._thermostat_demand(eq) == (22.5, "À la main")
+
+
+def test_link_lost_is_notified_once_then_its_return():
+    from custom_components.climate_manager.coordinator import LINK_ALERT_AFTER_S
+
+    c, eq = _coord(observe=False)
+    eq.link_entity = "binary_sensor.signal"
+    states = dict(STATES, **{"binary_sensor.signal": "off", "switch.prog": "off"})
+    c.hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda e: SimpleNamespace(state=states[e], attributes={}) if e in states else None),
+        bus=SimpleNamespace(async_fire=lambda ev, data: c.events.append(ev)),
+        services=SimpleNamespace(has_service=lambda d, s: True),
+    )
+    c.events, c.calls = [], []
+
+    async def call(domain, service, data):
+        c.calls.append((domain, service, data))
+
+    c.hass.services.async_call = call
+    c._zones["rdc"].config.anomaly_notification_service = "notify.mobile_app_phone"
+    asyncio.run(c._drive_thermostat(eq))
+    assert c.sent == [] and c.calls == []  # down, but not long enough yet
+    c._thermo_mem["boiler"].link_lost_since_ts -= LINK_ALERT_AFTER_S
+    asyncio.run(c._drive_thermostat(eq))
+    asyncio.run(c._drive_thermostat(eq))
+    assert c.events == ["climate_manager_link_lost"]
+    assert [(d, s) for d, s, _ in c.calls] == [("persistent_notification", "create"), ("notify", "mobile_app_phone")]
+    assert c._thermostat_payload(eq)["link_lost"] is True
+    states["binary_sensor.signal"] = "on"
+    asyncio.run(c._drive_thermostat(eq))
+    assert c.events[-1] == "climate_manager_link_restored"
+    assert [(d, s) for d, s, _ in c.calls[-2:]] == [("persistent_notification", "dismiss"), ("notify", "mobile_app_phone")]
+    assert any(cmd.data.get("entity_id") == "number.sp" for cmd in c.sent)  # setpoint rewritten

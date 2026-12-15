@@ -3667,6 +3667,8 @@ const cmNavigate = (path) => {
   window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
 };
 
+/** The bus link to the thermostat is down: what it really holds. */
+const cmLinkLine = (t) => `<div class="cmd-line"><ha-icon icon="mdi:lan-disconnect" style="color:var(--warning-color, #c77a12)"></ha-icon><span class="k">Liaison perdue</span><span class="v">${t.link_lost_since_ts ? `depuis ${cmTime(new Date(t.link_lost_since_ts * 1000).toISOString())} ` : ""}<span>le thermostat garde sa dernière consigne reçue</span></span></div>`;
 const CM_DAILY_STYLES = `
   ha-card.cmd { padding: 16px 18px; border-radius: var(--ha-card-border-radius, 24px);
     --cmd-heat: var(--state-climate-heat-color, #ff8a65); --cmd-cool: var(--state-climate-cool-color, #00acc1);
@@ -3969,8 +3971,9 @@ class ClimateManagerControlCard extends ClimateManagerDailyCard {
     const control = controls.length === 1 ? controls[0] : "mixed";
     const wanted = t.wanted ?? Math.max(...za.map((z) => z.a.session?.target ?? z.a.target_temperature ?? z.a.programme?.target ?? -Infinity));
     if (this._pending !== null && !keep && Math.abs(this._pending - wanted) < 0.01) this._pending = null;
-    const heating = !!boiler.running;
-    const badge = control === "off" ? `<span class="cmd-badge">Coupé</span>`
+    const heating = !!boiler.running && !t.link_lost;
+    const badge = t.link_lost ? `<span class="cmd-badge hand"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Injoignable</span>`
+      : control === "off" ? `<span class="cmd-badge">Coupé</span>`
       : heating ? `<span class="cmd-badge run"><ha-icon icon="mdi:fire"></ha-icon>Chauffe</span>`
       : `<span class="cmd-badge">À température</span>`;
     const temps = za.map((z) => `<div class="cmc-t"><b>${z.temp && !Number.isNaN(Number(z.temp)) ? Number(z.temp).toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "—"}<small>°</small></b><span>${cmEsc(z.name)}</span></div>`).join("");
@@ -3983,6 +3986,7 @@ class ClimateManagerControlCard extends ClimateManagerDailyCard {
     else if (control === "off") now = `Coupé <span>au lieu de ${progTxt}</span>`;
     else now = `${progTxt} <span>${heating ? "chauffe" : "à température"}</span>`;
     const lines = [`<div class="cmd-line"><ha-icon icon="mdi:calendar-clock"></ha-icon><span class="k">Maintenant</span><span class="v">${now}</span></div>`];
+    if (t.link_lost) lines.unshift(cmLinkLine(t));
     const nxt = za.map((z) => z.a.next_change).filter((x) => x?.at).sort((x, y) => new Date(x.at) - new Date(y.at))[0];
     if (nxt) lines.push(`<div class="cmd-line"><ha-icon icon="mdi:clock-outline"></ha-icon><span class="k">${cmTime(nxt.at)}</span><span class="v">${nxt.name ? `${cmEsc(nxt.name)} · ${cmDeg(nxt.target)}` : "fin du programme"}${control !== "auto" ? " <span>retour au programme</span>" : ""}</span></div>`);
     const ret = za.map((z) => z.a.on_return).filter(Boolean)[0];
@@ -4196,7 +4200,10 @@ class ClimateManagerSummaryCard extends ClimateManagerDailyCard {
     const s = cmHouseStory(this._hass);
     // Boiler mode: say what it does right now (burning or idle), not only who heats
     const boiler = (this._plant()?.attributes.equipments || []).find((e) => e.kind === "thermostat" && e.enabled !== false);
-    if (s && boiler && s.icon === "mdi:water-boiler") {
+    if (s && boiler && s.icon === "mdi:water-boiler" && boiler.thermostat?.link_lost) {
+      s.title = "Chaudière injoignable"; s.icon = "mdi:lan-disconnect"; s.cls = "off";
+      s.sub = "Le thermostat garde sa dernière consigne reçue";
+    } else if (s && boiler && s.icon === "mdi:water-boiler") {
       s.title = boiler.running ? "Chaudière allumée" : "Chaudière en veille";
       s.sub = s.sub.replace(" · flamme allumée", "").replace(/^Climate Manager · /, "Consigne ");
       if (boiler.running) s.icon = "mdi:fire"; else s.cls = "off";
@@ -4263,10 +4270,13 @@ class ClimateManagerEquipmentCard extends ClimateManagerDailyCard {
       note = ["mdi:power-plug-off-outline", "Climate Manager ne le démarre pas."];
     } else if (boiler) {
       const t = eq.thermostat || {};
-      badge = t.observe ? `<span class="cmd-badge">Observation</span>` : `<span class="cmd-badge run">Piloté</span>`;
+      badge = t.link_lost ? `<span class="cmd-badge hand"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Injoignable</span>`
+        : t.observe ? `<span class="cmd-badge">Observation</span>` : `<span class="cmd-badge run">Piloté</span>`;
       const REASONS = { floor: "aucun créneau", holiday: "vacances", manual: "réglée à la main", standby: "en veille" };
       const why = t.reason ? ` (${cmEsc(REASONS[t.reason] || t.reason)})` : "";
-      note = t.observe
+      note = t.link_lost
+        ? ["mdi:lan-disconnect", `Liaison perdue${t.link_lost_since_ts ? ` depuis ${cmTime(new Date(t.link_lost_since_ts * 1000).toISOString())}` : ""} · Climate Manager voudrait <b>${cmDeg(t.wanted)}</b>, le thermostat garde sa dernière consigne reçue`]
+        : t.observe
         ? ["mdi:eye-outline", `Climate Manager voudrait <b>${cmDeg(t.wanted)}</b>${why} · le thermostat suit son propre programme : <b>${cmDeg(t.target_in_force ?? t.setpoint)}</b>`]
         : ["mdi:thermostat", `Consigne <b>${cmDeg(t.wanted)}</b>${why} · maison ${cmDeg(t.house ?? t.room)}`
           + (t.target != null && t.target !== t.wanted ? ` · thermostat réglé à ${cmDeg(t.target)} (son capteur, dans l'entrée : ${cmDeg(t.room)})` : "")];

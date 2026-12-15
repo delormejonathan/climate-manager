@@ -162,6 +162,7 @@ EQUIPMENT_SCHEMA = vol.Schema(
         vol.Optional("holiday_setpoint_entity"): vol.Any(None, _any_entity),
         vol.Optional("room_sensor"): vol.Any(None, _any_entity),
         vol.Optional("target_entity"): vol.Any(None, _any_entity),
+        vol.Optional("link_entity"): vol.Any(None, _any_entity),
         vol.Optional("thermostat"): vol.Any(None, dict),
         vol.Optional("enabled"): bool,
         vol.Optional("energy_sensors", default=list): [_any_entity],

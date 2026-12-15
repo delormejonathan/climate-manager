@@ -658,6 +658,7 @@ class ClimateManagerPanel extends HTMLElement {
         ${sel("Température de la pièce", "room_sensor", "Celle que mesure le thermostat.")}
         ${sel("Consigne du programme", "target_entity", "Ce que vise le programme du thermostat en ce moment : sert à mesurer la vitesse de chauffe.")}
         ${sel("En marche quand", "running_entity", "Flamme ou état de marche.")}
+        ${sel("Liaison", "link_entity", "Allumé tant que Home Assistant joint le thermostat (signal eBUS). Coupé plus de 10 min : une alerte.")}
         ${minutes("Entre deux écritures", "min_write_interval_min", 1, 240, 5, "Le thermostat garde sa consigne en mémoire : on l'écrit rarement.")}
       </details>
       <div class="editor-foot">
@@ -679,6 +680,7 @@ class ClimateManagerPanel extends HTMLElement {
     }
     if (field === "energy_sensors") return { entity: { multiple: true, filter: { domain: "sensor", device_class: "energy" } } };
     if (field === "schedule_entity" || field === "holiday_entity") return { entity: { filter: [{ domain: "switch" }, { domain: "input_boolean" }] } };
+    if (field === "link_entity") return { entity: { filter: [{ domain: "binary_sensor" }, { domain: "switch" }, { domain: "input_boolean" }] } };
     if (field === "holiday_setpoint_entity") return { entity: { filter: [{ domain: "number" }, { domain: "input_number" }] } };
     if (field === "room_sensor") return { entity: { filter: { domain: "sensor", device_class: "temperature" } } };
     if (field === "target_entity") return { entity: { filter: [{ domain: "sensor" }, { domain: "input_number" }, { domain: "number" }] } };

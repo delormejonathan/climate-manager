@@ -90,6 +90,9 @@ KWH_SETTLE_S = 65 * 60
 
 NOTIFICATION_ACTION_EVENT = "mobile_app_notification_action"
 ANOMALY_EVENT = "climate_manager_temperature_anomaly"
+LINK_LOST_EVENT = "climate_manager_link_lost"
+LINK_RESTORED_EVENT = "climate_manager_link_restored"
+LINK_ALERT_AFTER_S = 600  # a link down this long is notified
 ANOMALY_CANCEL_ACTION_PREFIX = "CLIMATE_MANAGER_CANCEL_SESSION"
 
 
@@ -500,6 +503,7 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
             demand=demand,
             demand_name=demand_name,
             house=self._thermostat_house(eq),
+            link_ok=self._bool_state(eq.link_entity) if eq.link_entity else True,
         )
         prev = (mem.last_wanted, mem.last_reason)
         plan = _THERMOSTAT.plan(
@@ -531,6 +535,64 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
         for cmd in plan.commands:
             _LOGGER.info("Thermostat %s: %s.%s %s", eq.name, cmd.domain, cmd.service, cmd.data)
             await self._apply_command(cmd)
+        await self._maybe_alert_thermostat_link(eq, mem, reading, plan)
+
+    async def _maybe_alert_thermostat_link(
+        self, eq: Equipment, mem: ThermostatMemory, reading: ThermostatReading, plan: ThermostatPlan
+    ) -> None:
+        """Notify once when the bus link stays down, once when it is back."""
+        since = mem.link_lost_since_ts
+        notification_id = f"climate_manager_link_{eq.id}"
+        if since is not None:
+            if mem.link_alerted or reading.now_ts - since < LINK_ALERT_AFTER_S:
+                return
+            mem.link_alerted = True
+            at = dt_util.as_local(dt_util.utc_from_timestamp(since)).strftime("%H:%M")
+            held = f" Il garde sa dernière consigne, {reading.setpoint:.1f} °C." if reading.setpoint is not None else ""
+            title = f"{eq.name} injoignable"
+            message = (
+                f"Le thermostat ne reçoit plus les consignes depuis {at}.{held} "
+                "Vérifie l'adaptateur qui le relie à Home Assistant."
+            )
+            _LOGGER.warning("Thermostat %s: link down since %s", eq.name, at)
+            self.hass.bus.async_fire(LINK_LOST_EVENT, {"equipment_id": eq.id, "equipment_name": eq.name, "since_ts": since})
+            await self.hass.services.async_call(
+                "persistent_notification", "create",
+                {"notification_id": notification_id, "title": title, "message": message},
+            )
+            await self._notify_equipment(eq, title, message, f"climate_manager_link_{eq.id}")
+            return
+        if not mem.link_alerted:
+            return
+        mem.link_alerted = False
+        title = f"{eq.name} de nouveau joignable"
+        message = (
+            f"Consigne renvoyée au thermostat : {plan.target:.1f} °C." if plan.target is not None
+            else "Le thermostat reçoit de nouveau les consignes."
+        )
+        _LOGGER.info("Thermostat %s: link back", eq.name)
+        self.hass.bus.async_fire(LINK_RESTORED_EVENT, {"equipment_id": eq.id, "equipment_name": eq.name})
+        await self.hass.services.async_call(
+            "persistent_notification", "dismiss", {"notification_id": notification_id}
+        )
+        await self._notify_equipment(eq, title, message, f"climate_manager_link_{eq.id}")
+
+    async def _notify_equipment(self, eq: Equipment, title: str, message: str, tag: str) -> None:
+        """Push on the notification service of the zones it heats (first set)."""
+        for zone_id in eq.zones:
+            zone = self._zones.get(zone_id)
+            service_name = getattr(getattr(zone, "config", None), "anomaly_notification_service", None)
+            if not service_name:
+                continue
+            if service_name.startswith("notify."):
+                service_name = service_name.split(".", 1)[1]
+            if not self.hass.services.has_service("notify", service_name):
+                _LOGGER.warning("Notification service notify.%s is unavailable", service_name)
+                return
+            await self.hass.services.async_call(
+                "notify", service_name, {"title": title, "message": message, "data": {"tag": tag}}
+            )
+            return
 
     def _thermostat_house(self, eq: Equipment) -> float | None:
         """House temperature for the boiler: mean of the averages of the zones
@@ -603,6 +665,8 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
             "room": self._float_state(eq.room_sensor),
             "target_in_force": self._float_state(eq.target_entity),
             "schedule_on": self._bool_state(eq.schedule_entity),
+            "link_lost": mem.link_lost_since_ts is not None,
+            "link_lost_since_ts": mem.link_lost_since_ts,
             "taken_over": mem.taken_over,
             "heat_rate": mem.heat_rate,
             "heat_rate_samples": mem.heat_rate_samples,
