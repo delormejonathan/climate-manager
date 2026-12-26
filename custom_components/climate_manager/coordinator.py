@@ -684,9 +684,17 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
             return bool(st and st.state in (HEAT, COOL, "heat_cool", "fan_only"))
         if eq.running_entity:
             st = self.hass.states.get(eq.running_entity)
-            return bool(st and st.state == STATE_ON)
+            return bool(st and st.state == STATE_ON) and not self._equipment_hot_water(eq)
         order = self._central.get(eq.id)
         return bool(order and order.on)
+
+    def _equipment_hot_water(self, eq: Equipment) -> bool:
+        """The flame is on but the heating pump does not feed the radiators
+        (off, or only overrunning): the boiler makes hot water. Pump state
+        unknown: False, the flame then counts as heating."""
+        if eq.kind != EquipmentKind.THERMOSTAT or not eq.running_entity or not eq.heating_entity:
+            return False
+        return self._bool_state(eq.running_entity) is True and self._bool_state(eq.heating_entity) is False
 
     def _plant_payload(self) -> dict[str, Any]:
         mode = self.plant.current_mode
@@ -708,6 +716,7 @@ class DelormejClimateCoordinator(DataUpdateCoordinator):
                     "in_mode": bool(mode and e.id in mode.equipments),
                     "on": bool(self._central.get(e.id) and self._central[e.id].on) if e.kind == EquipmentKind.CENTRAL else None,
                     "running": self._equipment_running(e),
+                    "hot_water": self._equipment_hot_water(e),
                     "thermostat": self._thermostat_payload(e) if e.kind == EquipmentKind.THERMOSTAT else None,
                 }
                 for e in self.plant.equipments

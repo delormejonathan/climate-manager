@@ -3585,7 +3585,7 @@ class ClimateManagerModeCard extends HTMLElement {
       const sw = byId[e.id];
       const on = sw.state === "on";
       const icon = e.kind === "heat_pump" ? "mdi:air-conditioner" : "mdi:water-boiler";
-      const status = !on ? "Hors service" : e.running ? (off ? "En marche" : a.direction === "cool" ? "Refroidit" : "Chauffe") : "En service";
+      const status = !on ? "Hors service" : e.running ? (off ? "En marche" : a.direction === "cool" ? "Refroidit" : "Chauffe") : e.hot_water ? "Eau chaude" : "En service";
       return `<div class="cm-eq ${on ? "" : "out"} ${on && e.running ? "run" : ""}">
         <ha-icon icon="${icon}"></ha-icon>
         <div class="cm-eq-text"><b>${e.name}</b><span>${status}</span></div>
@@ -3975,6 +3975,7 @@ class ClimateManagerControlCard extends ClimateManagerDailyCard {
     const badge = t.link_lost ? `<span class="cmd-badge hand"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Injoignable</span>`
       : control === "off" ? `<span class="cmd-badge">Coupé</span>`
       : heating ? `<span class="cmd-badge run"><ha-icon icon="mdi:fire"></ha-icon>Chauffe</span>`
+      : boiler.hot_water ? `<span class="cmd-badge"><ha-icon icon="mdi:water-thermometer"></ha-icon>Eau chaude</span>`
       : `<span class="cmd-badge">À température</span>`;
     const temps = za.map((z) => `<div class="cmc-t"><b>${z.temp && !Number.isNaN(Number(z.temp)) ? Number(z.temp).toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "—"}<small>°</small></b><span>${cmEsc(z.name)}</span></div>`).join("");
     // Programme: once when the zones agree, per zone otherwise
@@ -4204,9 +4205,10 @@ class ClimateManagerSummaryCard extends ClimateManagerDailyCard {
       s.title = "Chaudière injoignable"; s.icon = "mdi:lan-disconnect"; s.cls = "off";
       s.sub = "Le thermostat garde sa dernière consigne reçue";
     } else if (s && boiler && s.icon === "mdi:water-boiler") {
-      s.title = boiler.running ? "Chaudière allumée" : "Chaudière en veille";
+      s.title = boiler.running ? "Chaudière allumée" : boiler.hot_water ? "Chaudière : eau chaude" : "Chaudière en veille";
       s.sub = s.sub.replace(" · flamme allumée", "").replace(/^Climate Manager · /, "Consigne ");
-      if (boiler.running) s.icon = "mdi:fire"; else s.cls = "off";
+      if (boiler.running) s.icon = "mdi:fire";
+      else { s.cls = "off"; if (boiler.hot_water) s.icon = "mdi:water-thermometer"; }
     }
     this._mount(`${!s ? "off" : s.cls} summary`);
     if (!s) { this._card.innerHTML = `<style>${CM_DAILY_STYLES}</style><div>Climate Manager indisponible.</div>`; return; }

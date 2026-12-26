@@ -203,3 +203,25 @@ def test_link_lost_is_notified_once_then_its_return():
     assert c.events[-1] == "climate_manager_link_restored"
     assert [(d, s) for d, s, _ in c.calls[-2:]] == [("persistent_notification", "dismiss"), ("notify", "mobile_app_phone")]
     assert any(cmd.data.get("entity_id") == "number.sp" for cmd in c.sent)  # setpoint rewritten
+
+
+def test_flame_without_heating_pump_is_hot_water():
+    c, eq = _coord(observe=False)
+    eq.running_entity, eq.heating_entity = "binary_sensor.flame", "sensor.pump"
+    states = {}
+    c.hass = SimpleNamespace(states=SimpleNamespace(
+        get=lambda e: SimpleNamespace(state=states[e], attributes={}) if e in states else None
+    ))
+
+    def seen(flame, pump):
+        states.update({"binary_sensor.flame": flame, "sensor.pump": pump})
+        return c._equipment_running(eq), c._equipment_hot_water(eq)
+
+    assert seen("on", "on") == (True, False)
+    assert seen("on", "overrun") == (False, True)
+    assert seen("on", "off") == (False, True)
+    assert seen("off", "overrun") == (False, False)
+    assert seen("on", "unknown") == (True, False)  # not read yet: as before
+    eq.heating_entity = None
+    assert seen("on", "off") == (True, False)  # not configured: as before
+    assert Equipment.from_dict({**eq.to_dict(), "heating_entity": "sensor.pump"}).heating_entity == "sensor.pump"
